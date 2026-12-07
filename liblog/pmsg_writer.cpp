@@ -30,6 +30,53 @@
 #include "logger.h"
 #include "uio.h"
 
+#if ANDROID_DEBUGGABLE && defined(__ANDROID__) && !defined(__ANDROID_RECOVERY__)
+#include <stdint.h>
+#include <sys/system_properties.h>
+
+// Gate userdebug pmsg (/dev/pmsg0) mirroring behind `persist.logd.pmsg` (logd_prop, readable by
+// all domains). Default OFF avoids an extra pstore syscall on every logcat write; toggling ON via
+// Laras Lab takes effect immediately across all processes and persists across reboots.
+static bool IsPmsgDebugEnabled() {
+  static std::atomic<uint32_t> cached_area_serial{UINT32_MAX};
+  static std::atomic<const prop_info*> cached_pinfo{nullptr};
+  static std::atomic<uint32_t> cached_prop_serial{0};
+  static std::atomic<bool> cached_enabled{false};
+
+  const prop_info* pi = cached_pinfo.load(std::memory_order_acquire);
+  if (pi != nullptr) {
+    uint32_t prop_serial = __system_property_serial(pi);
+    if (prop_serial == cached_prop_serial.load(std::memory_order_relaxed)) {
+      return cached_enabled.load(std::memory_order_relaxed);
+    }
+    char val[PROP_VALUE_MAX] = {};
+    __system_property_read(pi, nullptr, val);
+    bool enabled = (val[0] == '1' || val[0] == 't' || val[0] == 'T');
+    cached_enabled.store(enabled, std::memory_order_relaxed);
+    cached_prop_serial.store(prop_serial, std::memory_order_release);
+    return enabled;
+  }
+
+  uint32_t area_serial = __system_property_area_serial();
+  if (area_serial == cached_area_serial.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  pi = __system_property_find("persist.logd.pmsg");
+  if (pi != nullptr) {
+    cached_pinfo.store(pi, std::memory_order_release);
+    char val[PROP_VALUE_MAX] = {};
+    uint32_t prop_serial = __system_property_serial(pi);
+    __system_property_read(pi, nullptr, val);
+    bool enabled = (val[0] == '1' || val[0] == 't' || val[0] == 'T');
+    cached_enabled.store(enabled, std::memory_order_relaxed);
+    cached_prop_serial.store(prop_serial, std::memory_order_release);
+    return enabled;
+  }
+  cached_area_serial.store(area_serial, std::memory_order_relaxed);
+  return false;
+}
+#endif
+
 static std::atomic<int> pmsg_fd;
 
 static void GetPmsgFd() {
@@ -77,7 +124,13 @@ int PmsgWrite(log_id_t logId, const struct timespec* ts, const struct iovec* vec
   size_t i, payloadSize;
   ssize_t ret;
 
-  if (!ANDROID_DEBUGGABLE) {
+#if ANDROID_DEBUGGABLE && defined(__ANDROID__) && !defined(__ANDROID_RECOVERY__)
+  const bool allow_full_pmsg = IsPmsgDebugEnabled();
+#else
+  const bool allow_full_pmsg = ANDROID_DEBUGGABLE;
+#endif
+
+  if (!allow_full_pmsg) {
     if (logId != LOG_ID_EVENTS && logId != LOG_ID_SECURITY) {
       return -1;
     }
