@@ -95,49 +95,92 @@ cc_library_static {
     },
 }
 
-cc_binary {
-    name: "logd",
+cc_library_static {
+    name: "liblogd_binder_bridge",
     defaults: ["logd_defaults"],
-    init_rc: ["logd.rc"],
-
     srcs: [
-        "main.cpp",
-        "CommandListener.cpp",
-        "LogdNativeService.cpp",
-        "LogAudit.cpp",
-        "LogKlog.cpp",
-        "LogListener.cpp",
-        "LogPermissions.cpp",
-        "LogReader.cpp",
-        "TrustyLog.cpp",
-        "PkgIds.cpp",
+        "rust/binder_bridge.cpp",
     ],
-
-    static_libs: [
-        "libaudit",
-        "liblog",
-        "liblogd",
+    whole_static_libs: [
         "liblogd_binder",
-        "liburing",
     ],
-
     shared_libs: [
         "libbinder",
-        "libsysutils",
-        "libcutils",
-        "libpackagelistparser",
-        "libprocessgroup",
-        "libcap",
         "libutils",
-        "liburingutils",
     ],
     aidl: {
         libs: [
             "ILogcatManagerService_aidl",
         ],
     },
+}
 
-    afdo: true,
+rust_library_rlib {
+    name: "liblogd_rs",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "logd_rs",
+    srcs: ["rust/src/lib.rs"],
+    rustlibs: [
+        "libyasvara_hw",
+    ],
+    static_libs: [
+        "libzstd",
+        "liblogd_binder_bridge",
+    ],
+    shared_libs: [
+        "libbinder",
+        "libc++",
+        "libutils",
+    ],
+    features: [
+        "yasvara_hw",
+        "binder_bridge",
+    ],
+}
+
+rust_binary {
+    name: "logd",
+    defaults: ["yasvara_hw_rust_defaults"],
+    init_rc: ["logd.rc"],
+    crate_name: "logd",
+    srcs: ["rust/src/main.rs"],
+    rustlibs: [
+        "liblogd_rs",
+        "libyasvara_hw",
+    ],
+    static_libs: [
+        "libzstd",
+        "liblogd_binder_bridge",
+    ],
+    shared_libs: [
+        "libbinder",
+        "libc++",
+        "libutils",
+    ],
+    features: [
+        "yasvara_hw",
+        "binder_bridge",
+    ],
+}
+
+rust_test {
+    name: "logd_rs_test",
+    defaults: ["yasvara_hw_rust_defaults"],
+    crate_name: "logd_rs_test",
+    srcs: ["rust/src/lib.rs"],
+    host_supported: true,
+    rustlibs: [
+        "libyasvara_hw",
+    ],
+    static_libs: [
+        "libzstd",
+    ],
+    features: [
+        "yasvara_hw",
+    ],
+    test_suites: [
+        "general-tests",
+    ],
 }
 
 cc_library_static {
