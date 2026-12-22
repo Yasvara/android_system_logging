@@ -26,6 +26,9 @@ pub fn find_byte_scalar(haystack: &[u8], needle: u8) -> Option<usize> {
 unsafe fn find_byte_neon_impl(haystack: &[u8], needle: u8) -> Option<usize> {
     use core::arch::aarch64::*;
     let len = haystack.len();
+    if len < 16 {
+        return find_byte_scalar(haystack, needle);
+    }
     let ptr = haystack.as_ptr();
     let vneedle = vdupq_n_u8(needle);
     let mut i = 0usize;
@@ -76,6 +79,9 @@ pub fn find_either_byte_scalar(haystack: &[u8], a: u8, b: u8) -> Option<usize> {
 unsafe fn find_either_byte_neon_impl(haystack: &[u8], a: u8, b: u8) -> Option<usize> {
     use core::arch::aarch64::*;
     let len = haystack.len();
+    if len < 16 {
+        return find_either_byte_scalar(haystack, a, b);
+    }
     let ptr = haystack.as_ptr();
     let va = vdupq_n_u8(a);
     let vb = vdupq_n_u8(b);
@@ -124,7 +130,6 @@ pub fn count_byte(haystack: &[u8], needle: u8) -> usize {
         let len = haystack.len();
         let ptr = haystack.as_ptr();
         let vneedle = vdupq_n_u8(needle);
-        let vone = vdupq_n_u8(1);
         let mut total = 0usize;
         let mut i = 0usize;
 
@@ -133,8 +138,10 @@ pub fn count_byte(haystack: &[u8], needle: u8) -> usize {
             let block_end = (i + 16 * 255).min(len & !15);
             while i < block_end {
                 let v = vld1q_u8(ptr.add(i));
+                // `vceqq_u8` produces 0xFF (-1 in u8) for matching lanes, so `vsubq_u8`
+                // increments each matching lane by +1 without an extra `vandq_u8` + `vone`.
                 let cmp = vceqq_u8(v, vneedle);
-                acc = vaddq_u8(acc, vandq_u8(cmp, vone));
+                acc = vsubq_u8(acc, cmp);
                 i += 16;
             }
             total += vaddlvq_u8(acc) as usize;
@@ -170,9 +177,9 @@ pub fn sanitize_control_bytes_inplace(buf: &mut [u8]) {
         while i + 16 <= len {
             let v = vld1q_u8(ptr.add(i));
             let lt_space = vcltq_u8(v, v20);
-            let not_tab = vmvnq_u8(vceqq_u8(v, vtab));
+            let is_tab = vceqq_u8(v, vtab);
             let is_del = vceqq_u8(v, v7f);
-            let bad = vorrq_u8(vandq_u8(lt_space, not_tab), is_del);
+            let bad = vorrq_u8(vbicq_u8(lt_space, is_tab), is_del);
             let out = vbslq_u8(bad, v20, v);
             vst1q_u8(ptr.add(i), out);
             i += 16;

@@ -23,6 +23,10 @@ pub const DEFAULT_LOG_BUFFER_SIZE: usize = 256 * 1024;
 pub const LOG_BUFFER_MIN_SIZE: usize = 64 * 1024;
 pub const LOG_BUFFER_MAX_SIZE: usize = 256 * 1024 * 1024;
 pub const CHUNK_SIZE_DIVISOR: usize = 4;
+/// Cap uncompressed chunk capacity at 32 KiB so active chunks, decompress
+/// buffers, and `ZSTD_compressBound` stay strictly inside Scudo's primary
+/// allocator (avoiding `68K` `scudo:secondary` mmap churn).
+pub const MAX_CHUNK_CAPACITY: usize = 32 * 1024;
 
 /// Parses a `persist.logd.size` / `ro.logd.size` string (supports `K`/`M` suffix).
 pub fn parse_log_size_str(s: &str) -> Option<usize> {
@@ -91,22 +95,19 @@ struct LogIdShard {
 
 impl LogIdShard {
     fn new(log_id: LogId, max_size: usize) -> Self {
-        let mut s = Self {
+        Self {
             log_id,
             max_size,
-            chunks: VecDeque::with_capacity(8),
+            chunks: VecDeque::new(),
             codec: ZstdCodec::new(),
             bytes_used_compressed: 0,
             bytes_readable: 0,
-        };
-        s.chunks
-            .push_back(SerializedLogChunk::new(max_size / CHUNK_SIZE_DIVISOR));
-        s
+        }
     }
 
     #[inline]
     fn chunk_capacity(&self) -> usize {
-        (self.max_size / CHUNK_SIZE_DIVISOR).max(4096)
+        (self.max_size / CHUNK_SIZE_DIVISOR).clamp(4096, MAX_CHUNK_CAPACITY)
     }
 
     fn recompute_sizes(&mut self) {

@@ -10,19 +10,18 @@ use std::sync::Mutex;
 
 use crate::simd::Crc32cBuildHasher;
 use crate::sys::AID_ROOT;
-use crate::wire::{LOG_ID_MAX, LogId, LogMask, extract_binary_tag, extract_text_tag};
+use crate::wire::{LOG_ID_MAX, LogId, LogMask};
 
 type FastMap<K, V> = HashMap<K, V, Crc32cBuildHasher>;
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct StatEntry {
     sizes: usize,
     sizes_total: usize,
     dropped: usize,
     uid: u32,
     pid: u32,
-    name: String,
 }
 
 impl StatEntry {
@@ -48,9 +47,6 @@ struct PerBufferStats {
     elements_total: usize,
     overhead: usize,
     uid_table: FastMap<u32, StatEntry>,
-    pid_table: FastMap<u32, StatEntry>,
-    tid_table: FastMap<u32, StatEntry>,
-    tag_table: FastMap<u32, StatEntry>,
 }
 
 /// Thread-safe log statistics collector backed by HW CRC32C hash maps.
@@ -78,8 +74,8 @@ impl LogStatistics {
         log_id: LogId,
         uid: u32,
         pid: u32,
-        tid: u32,
-        msg: &[u8],
+        _tid: u32,
+        _msg: &[u8],
         total_len: usize,
     ) {
         let Ok(mut st) = self.buffers[log_id.as_usize()].lock() else {
@@ -100,45 +96,10 @@ impl LogStatistics {
             ..Default::default()
         });
         u.add(total_len);
-
-        let p = st.pid_table.entry(pid).or_insert_with(|| StatEntry {
-            uid,
-            pid,
-            ..Default::default()
-        });
-        p.add(total_len);
-
-        let t = st.tid_table.entry(tid).or_insert_with(|| StatEntry {
-            uid,
-            pid,
-            ..Default::default()
-        });
-        t.add(total_len);
-
-        if log_id.is_binary() {
-            if let Some(tag) = extract_binary_tag(msg) {
-                let te = st.tag_table.entry(tag).or_insert_with(|| StatEntry {
-                    uid,
-                    pid,
-                    ..Default::default()
-                });
-                te.add(total_len);
-            }
-        } else {
-            let tag_bytes = extract_text_tag(msg);
-            let tag_hash = crate::simd::crc32c(0, tag_bytes);
-            let te = st.tag_table.entry(tag_hash).or_insert_with(|| StatEntry {
-                uid,
-                pid,
-                name: String::from_utf8_lossy(tag_bytes).into_owned(),
-                ..Default::default()
-            });
-            te.add(total_len);
-        }
     }
 
     /// Subtracts a pruned or cleared entry from live buffer statistics.
-    pub fn subtract(&self, log_id: LogId, uid: u32, pid: u32, tid: u32, total_len: usize) {
+    pub fn subtract(&self, log_id: LogId, uid: u32, _pid: u32, _tid: u32, total_len: usize) {
         let Ok(mut st) = self.buffers[log_id.as_usize()].lock() else {
             return;
         };
@@ -151,18 +112,6 @@ impl LogStatistics {
             u.subtract(total_len);
             if u.sizes == 0 && u.dropped == 0 {
                 st.uid_table.remove(&uid);
-            }
-        }
-        if let Some(p) = st.pid_table.get_mut(&pid) {
-            p.subtract(total_len);
-            if p.sizes == 0 && p.dropped == 0 {
-                st.pid_table.remove(&pid);
-            }
-        }
-        if let Some(t) = st.tid_table.get_mut(&tid) {
-            t.subtract(total_len);
-            if t.sizes == 0 && t.dropped == 0 {
-                st.tid_table.remove(&tid);
             }
         }
     }

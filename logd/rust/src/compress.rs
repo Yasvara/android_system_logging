@@ -51,12 +51,14 @@ mod ffi {
 /// Compression level matching AOSP `ZstdCompressionEngine` (`level = 1`).
 pub const ZSTD_LEVEL: i32 = 1;
 
-/// Per-shard reusable Zstd compression/decompression context.
+/// Per-shard reusable Zstd compression/decompression context (lazy-allocated).
 pub struct ZstdCodec {
     #[cfg(not(feature = "no_zstd"))]
     cctx: *mut ffi::ZSTD_CCtx,
     #[cfg(not(feature = "no_zstd"))]
     dctx: *mut ffi::ZSTD_DCtx,
+    #[cfg(not(feature = "no_zstd"))]
+    scratch: Vec<u8>,
 }
 
 // SAFETY: `ZstdCodec` is owned by a single `Mutex<LogIdShard>` and never accessed concurrently.
@@ -71,10 +73,11 @@ impl Default for ZstdCodec {
 impl ZstdCodec {
     pub fn new() -> Self {
         #[cfg(not(feature = "no_zstd"))]
-        unsafe {
+        {
             Self {
-                cctx: ffi::ZSTD_createCCtx(),
-                dctx: ffi::ZSTD_createDCtx(),
+                cctx: std::ptr::null_mut(),
+                dctx: std::ptr::null_mut(),
+                scratch: Vec::new(),
             }
         }
         #[cfg(feature = "no_zstd")]
@@ -83,19 +86,24 @@ impl ZstdCodec {
         }
     }
 
-    /// Compresses `src` using reusable `ZSTD_CCtx` at level 1.
+    /// Compresses `src` using lazy reusable `ZSTD_CCtx` and reusable scratch buffer at level 1.
     pub fn compress(&mut self, src: &[u8]) -> Option<Vec<u8>> {
         #[cfg(not(feature = "no_zstd"))]
         unsafe {
             if self.cctx.is_null() {
-                return None;
+                self.cctx = ffi::ZSTD_createCCtx();
+                if self.cctx.is_null() {
+                    return None;
+                }
             }
             let bound = ffi::ZSTD_compressBound(src.len());
-            let mut out = vec![0u8; bound];
+            if self.scratch.len() < bound {
+                self.scratch.resize(bound, 0);
+            }
             let res = ffi::ZSTD_compressCCtx(
                 self.cctx,
-                out.as_mut_ptr().cast(),
-                out.len(),
+                self.scratch.as_mut_ptr().cast(),
+                self.scratch.len(),
                 src.as_ptr().cast(),
                 src.len(),
                 ZSTD_LEVEL,
@@ -103,9 +111,7 @@ impl ZstdCodec {
             if ffi::ZSTD_isError(res) != 0 {
                 return None;
             }
-            out.truncate(res);
-            out.shrink_to_fit();
-            Some(out)
+            Some(self.scratch[..res].to_vec())
         }
         #[cfg(feature = "no_zstd")]
         {
@@ -113,12 +119,15 @@ impl ZstdCodec {
         }
     }
 
-    /// Decompresses `src` into a `Vec<u8>` of exact `expected_len` bytes using reusable `ZSTD_DCtx`.
+    /// Decompresses `src` into a `Vec<u8>` of exact `expected_len` bytes using lazy reusable `ZSTD_DCtx`.
     pub fn decompress(&mut self, src: &[u8], expected_len: usize) -> Option<Vec<u8>> {
         #[cfg(not(feature = "no_zstd"))]
         unsafe {
             if self.dctx.is_null() {
-                return None;
+                self.dctx = ffi::ZSTD_createDCtx();
+                if self.dctx.is_null() {
+                    return None;
+                }
             }
             let mut out = vec![0u8; expected_len];
             let res = ffi::ZSTD_decompressDCtx(
